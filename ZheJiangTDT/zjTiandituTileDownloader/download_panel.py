@@ -4,8 +4,8 @@ import os
 
 from qgis.PyQt.QtCore import pyqtSignal
 from qgis.PyQt.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 from qgis.core import QgsMessageLog
 
@@ -21,30 +21,36 @@ class DownloadPanel(QWidget):
         super().__init__(parent)
         self.iface = iface
         self._syncing = False
-        self.layer_combo = None
-        self.output_edit = None
-        self.zoom_spin = None
-        self.progress = None
-        self.status_label = None
         self.cancelled = False
+        self.layer_combo = QComboBox()
+        self.output_edit = QLineEdit()
+        self.zoom_spin = QSpinBox()
+        self.referer_edit = QLineEdit()
+        self.ua_edit = QLineEdit()
+        self.timeout_spin = QDoubleSpinBox()
+        self.retry_spin = QSpinBox()
+        self.event_spin = QSpinBox()
+        self.skip_existing_check = QCheckBox()
+        self.progress = QProgressBar()
+        self.status_label = QLabel()
+        self.run_button = QPushButton()
+        self.cancel_button = QPushButton()
         self._build_ui()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
 
-        self.layer_combo = __import__('qgis.PyQt.QtWidgets', fromlist=['QComboBox']).QComboBox()
+        self.layer_combo = QComboBox()
         layout.addWidget(QLabel('面要素图层（含 mingcheng 字段）'))
         layout.addWidget(self.layer_combo)
 
         output_row = QHBoxLayout()
-        self.output_edit = QLineEdit()
         browse = QPushButton('选择输出目录')
         browse.clicked.connect(self._on_browse_output)
         output_row.addWidget(self.output_edit)
         output_row.addWidget(browse)
         layout.addLayout(output_row)
 
-        self.zoom_spin = QSpinBox()
         self.zoom_spin.setRange(0, 20)
         self.zoom_spin.setValue(Config.DEFAULT_ZOOM)
         layout.addWidget(QLabel('切片层级（矩阵集固定 default028mm）'))
@@ -52,18 +58,15 @@ class DownloadPanel(QWidget):
 
         advanced = QGroupBox('高级设置')
         adv_layout = QVBoxLayout(advanced)
-        self.referer_edit = QLineEdit(Config.DEFAULT_REFERER)
-        self.ua_edit = QLineEdit(Config.DEFAULT_USER_AGENT)
-        self.timeout_spin = QDoubleSpinBox()
+        self.referer_edit.setText(Config.DEFAULT_REFERER)
+        self.ua_edit.setText(Config.DEFAULT_USER_AGENT)
         self.timeout_spin.setRange(1.0, 120.0)
         self.timeout_spin.setValue(Config.DEFAULT_TIMEOUT_SECONDS)
-        self.retry_spin = QSpinBox()
         self.retry_spin.setRange(1, 20)
         self.retry_spin.setValue(Config.DEFAULT_RETRY_COUNT)
-        self.event_spin = QSpinBox()
         self.event_spin.setRange(1, 10000)
         self.event_spin.setValue(Config.DEFAULT_EVENT_PUMP_INTERVAL)
-        self.skip_existing_check = QCheckBox('已有切片则跳过')
+        self.skip_existing_check.setText('已有切片则跳过')
         self.skip_existing_check.setChecked(Config.DEFAULT_SKIP_EXISTING_TILES)
         for label, widget in [
             ('Referer', self.referer_edit),
@@ -78,8 +81,8 @@ class DownloadPanel(QWidget):
         layout.addWidget(advanced)
 
         buttons = QHBoxLayout()
-        self.run_button = QPushButton('开始下载')
-        self.cancel_button = QPushButton('取消')
+        self.run_button.setText('开始下载')
+        self.cancel_button.setText('取消')
         self.cancel_button.setEnabled(False)
         self.run_button.clicked.connect(self._on_run)
         self.cancel_button.clicked.connect(self._on_cancel)
@@ -87,9 +90,8 @@ class DownloadPanel(QWidget):
         buttons.addWidget(self.cancel_button)
         layout.addLayout(buttons)
 
-        self.progress = QProgressBar()
         layout.addWidget(self.progress)
-        self.status_label = QLabel('就绪')
+        self.status_label.setText('就绪')
         layout.addWidget(self.status_label)
 
     def refresh_layers(self):

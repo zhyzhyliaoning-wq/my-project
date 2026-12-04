@@ -9,7 +9,7 @@ from qgis.core import QgsMessageLog, Qgis
 from . import qgis_adapter
 from .config_constants import Config
 from .download_handler import DownloadHandler, DownloadOptions
-from .download_panel import DownloadPanel
+from .panel_dock import DownloadPanelDock
 
 
 class ZjTiandituTileDownloaderPlugin:
@@ -71,7 +71,7 @@ class ZjTiandituTileDownloaderPlugin:
     def _ensure_panel(self):
         if self.panel is None:
             from qgis.PyQt.QtCore import Qt
-            self.panel = DownloadPanel(self.iface)
+            self.panel = DownloadPanelDock(self.iface)
             self.panel.setObjectName('ZjTiandituTileDownloaderPanel')
             self.iface.addDockWidget(Qt.RightDockWidgetArea, self.panel)
             self._connect(self.panel.run_requested, self._on_run)

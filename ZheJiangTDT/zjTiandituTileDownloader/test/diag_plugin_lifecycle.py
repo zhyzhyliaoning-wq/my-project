@@ -4,7 +4,7 @@ import os
 import sys
 
 from qgis.core import QgsApplication, QgsProject, QgsVectorLayer
-from qgis.PyQt.QtWidgets import QApplication, QMainWindow
+from qgis.PyQt.QtWidgets import QApplication, QDockWidget, QMainWindow
 
 from zjTiandituTileDownloader import download_panel, zj_tianditu_tile_downloader
 
@@ -44,7 +44,10 @@ class FakeIface:
     def removeToolBarIcon(self, action): self._actions.remove(action)
     def addPluginToMenu(self, name, action): self._menus.append((name, action))
     def removePluginMenu(self, name, action): self._menus.remove((name, action))
-    def addDockWidget(self, area, dock): self._docks.append(dock)
+    def addDockWidget(self, area, dock):
+        if not isinstance(dock, QDockWidget):
+            raise TypeError("argument 2 has unexpected type '{0}'".format(type(dock).__name__))
+        self._docks.append(dock)
     def removeDockWidget(self, dock):
         if dock in self._docks:
             self._docks.remove(dock)
@@ -58,12 +61,15 @@ try:
     plugin.initGui()
     checks.append(('action_added', len(iface._actions) == 1 and len(iface._menus) == 1))
     panel = plugin._ensure_panel()
+    checks.append(('panel_is_dockwidget', isinstance(panel, QDockWidget)))
+    widget = getattr(panel, 'widget', lambda: None)()
+    widget = widget() if callable(widget) else widget
     panel.refresh_layers()
-    combo_data = [panel.layer_combo.itemData(i) for i in range(panel.layer_combo.count())]
+    combo_data = [widget.layer_combo.itemData(i) for i in range(widget.layer_combo.count())]
     checks.append(('layer_id_only', layer.id() in combo_data and all(isinstance(x, str) for x in combo_data)))
     project.clear()
     panel.refresh_layers()
-    checks.append(('cleared_combo', panel.layer_combo.count() == 0))
+    checks.append(('cleared_combo', widget.layer_combo.count() == 0))
     plugin.unload()
     plugin.unload()
     checks.append(('unload_clean', len(iface._actions) == 0 and len(iface._menus) == 0))
