@@ -1,5 +1,5 @@
 param(
-    [string]$Source = 'D:\claudeAI\ZheJiangTDT\zjTiandituTileDownloader',
+    [string]$Source = $PSScriptRoot,
     [string]$Dest = "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\zjTiandituTileDownloader"
 )
 

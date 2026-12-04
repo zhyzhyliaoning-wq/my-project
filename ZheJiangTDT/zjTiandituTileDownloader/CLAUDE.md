@@ -1,6 +1,6 @@
 # 项目规则
 
-通用开发规范见 `D:\claudeAI\ZheJiangTDT\PyQGIS插件AI协作开发规程.md`。本文件只记录本项目特有规则。
+通用开发规范见仓库内 `../PyQGIS插件AI协作开发规程.md`（原路径 `D:\claudeAI\ZheJiangTDT\PyQGIS插件AI协作开发规程.md`）。本文件只记录本项目特有规则。
 
 ## 环境与命令
 
