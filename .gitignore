@@ -1,4 +1,6 @@
 __pycache__/
+*.zip
+testData/
 *.py[cod]
 *.pyd
 *.egg-info/
