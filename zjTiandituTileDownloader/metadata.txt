@@ -1,0 +1,13 @@
+[general]
+name=浙江天地图切片下载器
+qgisMinimumVersion=3.40
+description=按面要素下载浙江天地图指定层级切片并拼接为 GeoTIFF
+version=202612040000
+author=Administrator
+email=
+about=按面要素遍历 CGCS2000 面图层，下载浙江天地图 imgmap 切片并拼接为矩形 GeoTIFF，输出 CSV 报告。
+category=Plugins
+icon=icon.png
+experimental=False
+deprecated=False
+tags=python,qgis,wmts,tianditu,zhejiang
