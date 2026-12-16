@@ -58,17 +58,66 @@ def point_seg_dist(p, a, b):
 
 
 def reference_points(nodes, closed, per_span=512):
-    """用高密度采样近似向心 Catmull-Rom 插值曲线，用于弦高误差校验。"""
+    """用高密度采样近似（含防外鼓切线修正的）三次埃尔米特插值曲线，用于弦高误差校验。"""
+    tangents = alg._span_hermite_tangents(nodes, closed)
+    n = len(nodes)
+    count = n if closed else n - 1
     pts = []
-    for idx, (q0, q1, q2, q3) in enumerate(alg._cr_span_quads(nodes, closed)):
-        seg = [alg._barry_goldman(q0, q1, q2, q3, j / per_span)
+    for idx in range(count):
+        p1 = nodes[idx]
+        p2 = nodes[(idx + 1) % n]
+        m_s, m_e = tangents[idx]
+        seg = [alg._hermite_value(p1, p2, m_s, m_e, j / per_span)
                for j in range(per_span + 1)]
-        seg[0] = q1
-        seg[-1] = q2
+        seg[0] = p1
+        seg[-1] = p2
         pts.extend(seg if idx == 0 else seg[1:])
     if closed and pts:
         pts[-1] = pts[0]
     return pts
+
+
+def polyline_deviation(samples, nodes, closed):
+    """采样点到「节点折线」的最大偏离（衡量尖角外鼓）。"""
+    n = len(nodes)
+    count = n if closed else n - 1
+    segs = [(nodes[i], nodes[(i + 1) % n]) for i in range(count)]
+    md = 0.0
+    for p in samples:
+        best = min(point_seg_dist(p, a, b) for a, b in segs)
+        if best > md:
+            md = best
+    return md
+
+
+def sample_curve_from_tangents(nodes, closed, tangents, per_span=40):
+    """按给定弧段切线采样曲线。"""
+    n = len(nodes)
+    count = n if closed else n - 1
+    out = []
+    for idx in range(count):
+        p1 = nodes[idx]
+        p2 = nodes[(idx + 1) % n]
+        m_s, m_e = tangents[idx]
+        for k in range(per_span):
+            out.append(alg._hermite_value(p1, p2, m_s, m_e, k / per_span))
+    out.append(nodes[0] if closed else nodes[-1])
+    return out
+
+
+def uncorrected_tangents(nodes, closed):
+    """未做防外鼓修正的基础向心 Catmull-Rom 弧段切线（对照用）。"""
+    intervals = alg._centripetal_intervals(nodes, closed)
+    derivs = alg._catmull_rom_derivatives(nodes, closed, intervals)
+    n = len(nodes)
+    count = n if closed else n - 1
+    out = []
+    for i in range(count):
+        hi = intervals[i]
+        j = (i + 1) % n
+        out.append(((derivs[i][0] * hi, derivs[i][1] * hi),
+                    (derivs[j][0] * hi, derivs[j][1] * hi)))
+    return out
 
 
 def max_deviation(points, polyline):
@@ -168,6 +217,71 @@ check("adaptive closed two nodes empty",
 fixed = alg.interpolate_nodes([(0.0, 0.0), (10.0, 5.0), (20.0, -3.0), (30.0, 2.0)],
                               "fixed_count", 10, False)
 check("old fixed_count mode unchanged", len(fixed) == 31)
+
+# 12. 防尖角外鼓修正 —— 尖角夹角衰减（相邻弦转向角 > 90°，cosθ<0）
+V = [(0.0, 0.0), (10.0, 0.0), (4.0, 3.0)]
+iv = alg._centripetal_intervals(V, False)
+base = alg._catmull_rom_derivatives(V, False, iv)
+att = alg._attenuate_sharp_corners(V, False, base)
+va = (V[1][0] - V[0][0], V[1][1] - V[0][1])
+vb = (V[2][0] - V[1][0], V[2][1] - V[1][1])
+cos_t = (va[0] * vb[0] + va[1] * vb[1]) / (math.hypot(*va) * math.hypot(*vb))
+check("sharp turn has cos_theta < 0", cos_t < 0)
+check("sharp turn tangent scaled by (1+cos_theta)",
+      abs(math.hypot(*att[1]) / math.hypot(*base[1]) - (1.0 + cos_t)) < 1e-9)
+# 直角拐角 cos=0 边界不衰减
+L90 = [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0)]
+iv90 = alg._centripetal_intervals(L90, False)
+b90 = alg._catmull_rom_derivatives(L90, False, iv90)
+a90 = alg._attenuate_sharp_corners(L90, False, b90)
+check("90-degree corner not attenuated",
+      abs(math.hypot(*a90[1]) - math.hypot(*b90[1])) < 1e-9)
+
+# 13. 防尖角外鼓修正 —— 切线模长钳位（≤ 1.2 × 相邻较短弦长）
+short_edge = [(0.0, 0.0), (100.0, 0.0), (102.0, 1.0), (200.0, 30.0)]
+iv2 = alg._centripetal_intervals(short_edge, False)
+d2 = alg._catmull_rom_derivatives(short_edge, False, iv2)
+c2 = alg._clamp_tangent_lengths(short_edge, False, iv2, d2)
+clamp_ok = True
+for i in range(1, len(short_edge) - 1):
+    lprev = dist(short_edge[i - 1], short_edge[i])
+    lnext = dist(short_edge[i], short_edge[i + 1])
+    bound = 1.2 * min(lprev, lnext)
+    length = math.hypot(*c2[i]) * max(iv2[i - 1], iv2[i])
+    if length > bound + 1e-9:
+        clamp_ok = False
+check("tangent clamp <= 1.2x shorter chord", clamp_ok)
+check("tangent clamp actually triggered",
+      abs(math.hypot(*d2[1]) - math.hypot(*c2[1])) > 1e-6)
+
+# 14. 防尖角外鼓修正 —— 自然端点边界（首尾 H''=0）
+NAT = [(0.0, 0.0), (10.0, 2.0), (20.0, 4.0), (30.0, 5.0)]
+wt = alg._span_hermite_tangents(NAT, False)
+m_s0, m_e0 = wt[0]
+delta0 = (NAT[1][0] - NAT[0][0], NAT[1][1] - NAT[0][1])
+check("natural start boundary (6Δ-4m0-2m1=0)",
+      abs(6 * delta0[0] - 4 * m_s0[0] - 2 * m_e0[0]) < 1e-9
+      and abs(6 * delta0[1] - 4 * m_s0[1] - 2 * m_e0[1]) < 1e-9)
+m_sn, m_en = wt[-1]
+deltan = (NAT[-1][0] - NAT[-2][0], NAT[-1][1] - NAT[-2][1])
+check("natural end boundary (6Δ-2m-4m=0)",
+      abs(6 * deltan[0] - 2 * m_sn[0] - 4 * m_en[0]) < 1e-9
+      and abs(6 * deltan[1] - 2 * m_sn[1] - 4 * m_en[1]) < 1e-9)
+
+# 15. 外鼓显著减小（未修正 vs 已修正，相对节点折线的最大偏离）
+overshoot_cases = [
+    ("acute V >90", [(0.0, 0.0), (10.0, 0.0), (4.0, 3.0)]),
+    ("short edge", [(0.0, 0.0), (100.0, 0.0), (102.0, 1.0), (200.0, 30.0)]),
+    ("endpoint arch", [(0.0, 0.0), (100.0, 5.0), (0.0, 20.0)]),
+]
+for cname, cnodes in overshoot_cases:
+    old = polyline_deviation(
+        sample_curve_from_tangents(cnodes, False, uncorrected_tangents(cnodes, False)),
+        cnodes, False)
+    new = polyline_deviation(
+        sample_curve_from_tangents(cnodes, False, alg._span_hermite_tangents(cnodes, False)),
+        cnodes, False)
+    check("overshoot reduced (%s: %.3f -> %.3f)" % (cname, old, new), new < old * 0.5)
 
 passed = sum(1 for _, ok in results if ok)
 total = len(results)

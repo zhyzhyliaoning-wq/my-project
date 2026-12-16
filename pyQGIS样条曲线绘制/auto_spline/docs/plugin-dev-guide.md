@@ -18,7 +18,9 @@
 
 ## 关键决策
 
-- 默认采样模式 `adaptive`：向心 Catmull–Rom 插值型样条（centripetal α=0.5，插值型、严格经过全部点击节点，不是 B 样条等逼近型）；所有原始点击节点原样保留为锚点，仅对相邻点击节点之间的每个弧段按弦高容差 tolerance（默认 0.05 地图单位，设置框「自适应」模式下的数值）重采样：弧段稠密采样误差 ≤ tolerance×0.05 + Douglas-Peucker 抽稀容差 tolerance×0.95，保证输出折线对该弧段插值曲线的最大弦高误差 ≤ tolerance；弯道弧段加密、近似直线弧段只留两端锚点（共线节点仅保留点击节点本身）。
+- 默认采样模式 `adaptive`：向心 Catmull–Rom 插值型样条（centripetal α=0.5，以三次埃尔米特形式求值，严格经过全部点击节点，不是 B 样条等逼近型）；所有原始点击节点原样保留为锚点，仅对相邻点击节点之间的每个弧段按弦高容差 tolerance（默认 0.05 地图单位，设置框「自适应」模式下的数值）重采样：弧段稠密采样误差 ≤ tolerance×0.05 + Douglas-Peucker 抽稀容差 tolerance×0.95，保证输出折线对该弧段插值曲线的最大弦高误差 ≤ tolerance；弯道弧段加密、近似直线弧段只留两端锚点（共线节点仅保留点击节点本身）。
+- 防尖角外鼓切线修正（adaptive 专用，`_span_hermite_tangents`）：① 尖角夹角衰减：相邻弦转向角 >90°（cosθ<0）切线乘 (1+cosθ)；② 切线模长钳位：节点切线长度（两侧弧段归一化切线较大者）≤ 1.2 × 相邻较短弦长；③ 开放曲线首尾自然三次样条边界切线（H''(0)=0 / H''(1)=0：m=(3Δ−m_相邻)/2，同样受钳位约束）。闭合曲线无端点边界；旧 fixed_count/fixed_spacing 模式仍用 Barry–Goldman 原样求值。
+- 向心 Catmull–Rom 与三次埃尔米特等价性：内部节点对向心参数 u 的导数 D_i = [(P_i−P_{i−1})/h_{i−1}·h_i + (P_{i+1}−P_i)/h_i·h_{i−1}]/(h_{i−1}+h_i)，h_i=|P_{i+1}−P_i|^0.5；弧段归一化切线 m=D·h，与 `_barry_goldman` 求值一致（误差 ~1e-14）。
 - 旧模式保留：`fixed_count`（每节间段数，默认 10）、`fixed_spacing`（弧长间距，默认 10 地图单位），均为向心 Catmull–Rom（α=0.5），严格过节点。
 - QSettings 键升级为 `auto_spline/sample_mode_v2` / `auto_spline/sample_value_v2`：旧键存的 fixed_count 会覆盖新默认模式，换键保证升级后默认进入自适应模式。
 - 仅投影坐标。
@@ -62,3 +64,4 @@ bash deploy.sh
 - 2026-12-14：新增绘制完成后的简化对话框。仅「按距离简化」（QgsGeometry.simplify / Douglas-Peucker），对话框中文化，实时显示顶点统计并在画布叠加绿色简化预览；确定写入简化几何并记忆容差，取消保留节点不写入，容差 0 原样写入，无效简化结果拒绝写入。新增 test_simplify_dialog.py 与 test_simplify_flow.py。
 - 2026-12-16：新增第三种采样模式「自适应（拐弯加密）」并设为默认。三次均匀 B 样条（节点作控制点，开放曲线端点夹持、闭合曲线循环）+ 弦高容差 tolerance 自适应离散（稠密采样 ≤ tolerance×0.05，Douglas-Peucker 抽稀容差 tolerance×0.95）：拐弯处加密圆滑、直线段最少点；曲线不穿过中间点击节点。设置框新增该模式与「弦高容差（地图单位）」数值（默认 0.05，范围 0.0001–10000）；QSettings 键改为 v2，升级后默认进入自适应模式。旧两模式与完成后简化对话框保持不变。新增 test_adaptive_sampling.py 与 test_adaptive_settings.py。
 - 2026-12-16 修订（v1.3）：按用户要求改回**插值型样条**：自适应模式不再用 B 样条逼近，改为向心 Catmull–Rom（α=0.5）严格经过全部点击节点；所有原始点击节点保留为锚点，仅对相邻节点之间的弧段做弦高容差（tolerance）自适应重采样（弧段内稠密采样 ≤ tol×0.05 + Douglas-Peucker 抽稀 tol×0.95）；弯道弧段加密、近似直线弧段只留两端锚点。删除 B 样条相关函数（_bspline_value/_bspline_spans/_rdp_ring）；test_adaptive_sampling.py 改写为插值型断言（严格过点、锚点全保留、分弧段误差 ≤ tolerance）。
+- 2026-12-16 修订（v1.4）：自适应模式改为三次埃尔米特形式并增加防尖角外鼓切线修正：① 相邻弦转向角 >90°（cosθ<0）切线模长乘 (1+cosθ)；② 节点切线长度 ≤ 1.2×相邻较短弦长；③ 开放曲线首尾自然三次样条边界切线（H''=0）。新增 `_centripetal_intervals/_catmull_rom_derivatives/_attenuate_sharp_corners/_clamp_tangent_lengths/_span_hermite_tangents/_hermite_value`；删除 `_cr_span_quads`。test_adaptive_sampling.py 增加修正相关断言（共 41 项，含外鼓显著减小对照）。

@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """纯 Python 样条算法模块（零 QGIS 依赖）。
 
-- 固定段数 / 固定弧长间距模式：向心 Catmull-Rom 插值（alpha=0.5）。
-- 自适应模式：同一向心 Catmull-Rom 插值型样条（严格经过全部点击节点）；
+- 固定段数 / 固定弧长间距模式：向心 Catmull-Rom 插值（alpha=0.5，Barry-Goldman）。
+- 自适应模式：同一向心 Catmull-Rom，但以三次埃尔米特形式求值（严格经过全部点击
+  节点），切线加防尖角外鼓修正（尖角夹角衰减、切线模长钳位、自然端点边界）；
   保留全部原始点击节点为锚点，仅对相邻节点间弧段按最大弦高误差 tolerance
   自适应重采样：弯道加密、近似直线段只留两端锚点。
 
@@ -19,7 +20,7 @@ Point = Tuple[float, float]
 _ALPHA = 0.5
 _MIN_T = 1e-12
 
-# 自适应模式内部参数：稠密采样误差 ≤ tolerance * 0.05，
+# 自适应模式重采样参数：稠密采样误差 ≤ tolerance * 0.05，
 # RDP 抽稀容差取 tolerance * 0.95，两者相加保证总偏差 ≤ tolerance。
 _ADAPTIVE_DENSE_MIN = 8
 _ADAPTIVE_DENSE_MAX = 1024
@@ -148,31 +149,216 @@ def _resample_by_spacing(points: List[Point], spacing: float) -> List[Point]:
 
 
 # ---------------------------------------------------------------------------
-# 自适应模式：向心 Catmull-Rom（插值型，严格过全部点击节点）+ 分弧段弦高容差重采样
+# 自适应模式：向心 Catmull-Rom（三次埃尔米特，插值型，严格过全部点击节点）
+#   + 防尖角外鼓切线修正（夹角衰减 / 模长钳位 / 自然端点边界）
+#   + 分弧段弦高容差重采样
 # ---------------------------------------------------------------------------
 
+# 防外鼓修正参数：
+# - 相邻弦转向角 > 90°（cosθ<0）时切线模长乘 (1 + cosθ)；90° 时为 1，180° 时趋 0。
+# - 节点切线长度（两侧弧段归一化切线的较大者）≤ 1.2 × 相邻较短弦长。
+_OVERSHOOT_ANGLE_COS = 0.0
+_OVERSHOOT_TANGENT_CLAMP = 1.2
 
-def _cr_span_quads(
-    nodes: List[Point], closed: bool
-) -> List[Tuple[Point, Point, Point, Point]]:
-    """相邻点击节点之间每个样条弧段的 4 个控制点 (p0, p1, p2, p3)。
 
-    p1、p2 为弧段两端锚点（原始点击节点）；开放曲线首末弧段使用镜像虚拟端点。
-    闭合曲线：控制点首尾环绕（循环索引）。
-    """
-    ext = _phantom(nodes, closed)
+def _centripetal_intervals(nodes: List[Point], closed: bool) -> List[float]:
+    """向心参数化（α=0.5）相邻节点间参数增量 h_i = |P_{i+1}-P_i|^0.5。"""
     n = len(nodes)
-    seg_count = n if closed else n - 1
-    quads: List[Tuple[Point, Point, Point, Point]] = []
-    for i in range(seg_count):
+    count = n if closed else n - 1
+    return [
+        _distance(nodes[i], nodes[(i + 1) % n]) ** _ALPHA for i in range(count)
+    ]
+
+
+def _catmull_rom_derivatives(
+    nodes: List[Point], closed: bool, intervals: List[float]
+) -> List[Point]:
+    """向心 Catmull-Rom 在节点处对向心参数 u 的导数 D_i（与 Barry-Goldman 等价）。
+
+    内部节点：D_i = [(P_i-P_{i-1})/h_{i-1}·h_i + (P_{i+1}-P_i)/h_i·h_{i-1}] / (h_{i-1}+h_i)。
+    开放曲线首尾节点先取相邻弦方向 D=(P1-P0)/h（随后由自然端点边界覆盖）。
+    """
+    n = len(nodes)
+    derivs: List[Point] = [(0.0, 0.0)] * n
+
+    def interior(i: int) -> Point:
+        prev_i = (i - 1) % n
+        next_i = (i + 1) % n
+        prev = nodes[prev_i]
+        cur = nodes[i]
+        nxt = nodes[next_i]
+        dprev = intervals[prev_i]
+        dnext = intervals[i]
+        ax = (cur[0] - prev[0]) / dprev
+        ay = (cur[1] - prev[1]) / dprev
+        bx = (nxt[0] - cur[0]) / dnext
+        by = (nxt[1] - cur[1]) / dnext
+        return (
+            (ax * dnext + bx * dprev) / (dprev + dnext),
+            (ay * dnext + by * dprev) / (dprev + dnext),
+        )
+
+    if closed:
+        for i in range(n):
+            derivs[i] = interior(i)
+        return derivs
+
+    derivs[0] = (
+        (nodes[1][0] - nodes[0][0]) / intervals[0],
+        (nodes[1][1] - nodes[0][1]) / intervals[0],
+    )
+    derivs[n - 1] = (
+        (nodes[n - 1][0] - nodes[n - 2][0]) / intervals[n - 2],
+        (nodes[n - 1][1] - nodes[n - 2][1]) / intervals[n - 2],
+    )
+    for i in range(1, n - 1):
+        derivs[i] = interior(i)
+    return derivs
+
+
+def _attenuate_sharp_corners(
+    nodes: List[Point], closed: bool, derivs: List[Point]
+) -> List[Point]:
+    """防外鼓修正 1——尖角夹角衰减。
+
+    相邻两段弦的转向角 > 90°（cosθ < 0）时，按夹角余弦衰减该节点切线模长：
+    乘系数 (1 + cosθ)（90° 时不衰减为 1，越接近 180° 越趋近 0）。
+    """
+    n = len(nodes)
+    out = list(derivs)
+    for i in range(n):
+        if not closed and (i == 0 or i == n - 1):
+            continue
+        prev = nodes[(i - 1) % n]
+        cur = nodes[i]
+        nxt = nodes[(i + 1) % n]
+        ax, ay = cur[0] - prev[0], cur[1] - prev[1]
+        bx, by = nxt[0] - cur[0], nxt[1] - cur[1]
+        la = math.hypot(ax, ay)
+        lb = math.hypot(bx, by)
+        if la <= _MIN_T or lb <= _MIN_T:
+            continue
+        cos_theta = (ax * bx + ay * by) / (la * lb)
+        if cos_theta < _OVERSHOOT_ANGLE_COS:
+            factor = 1.0 + cos_theta
+            out[i] = (out[i][0] * factor, out[i][1] * factor)
+    return out
+
+
+def _clamp_tangent_lengths(
+    nodes: List[Point], closed: bool, intervals: List[float], derivs: List[Point]
+) -> List[Point]:
+    """防外鼓修正 2——切线模长钳位（Tangent Clamping）。
+
+    节点切线长度（该节点在相邻弧段归一化参数下的切线，取两侧较大者）
+    不超过 1.2 × 相邻较短弦长，避免长短边交替时短边侧向外鼓包。
+    """
+    n = len(nodes)
+    out = list(derivs)
+    for i in range(n):
         if closed:
-            p0 = ext[(i - 1) % n]
-            p1, p2 = ext[i % n], ext[(i + 1) % n]
-            p3 = ext[(i + 2) % n]
+            lprev = _distance(nodes[(i - 1) % n], nodes[i])
+            lnext = _distance(nodes[i], nodes[(i + 1) % n])
+            bound = _OVERSHOOT_TANGENT_CLAMP * min(lprev, lnext)
+            ref_h = max(intervals[(i - 1) % n], intervals[i])
+        elif i == 0:
+            bound = _OVERSHOOT_TANGENT_CLAMP * _distance(nodes[0], nodes[1])
+            ref_h = intervals[0]
+        elif i == n - 1:
+            bound = _OVERSHOOT_TANGENT_CLAMP * _distance(nodes[n - 2], nodes[n - 1])
+            ref_h = intervals[n - 2]
         else:
-            p0, p1, p2, p3 = ext[i], ext[i + 1], ext[i + 2], ext[i + 3]
-        quads.append((p0, p1, p2, p3))
-    return quads
+            lprev = _distance(nodes[i - 1], nodes[i])
+            lnext = _distance(nodes[i], nodes[i + 1])
+            bound = _OVERSHOOT_TANGENT_CLAMP * min(lprev, lnext)
+            ref_h = max(intervals[i - 1], intervals[i])
+        length = math.hypot(out[i][0], out[i][1]) * ref_h
+        if length > bound and length > _MIN_T:
+            scale = bound / length
+            out[i] = (out[i][0] * scale, out[i][1] * scale)
+    return out
+
+
+def _span_hermite_tangents(
+    nodes: List[Point], closed: bool
+) -> List[Tuple[Point, Point]]:
+    """每个弧段两端的三次埃尔米特切线 (m_start, m_end)，关于弧段归一化参数 s∈[0,1]。
+
+    流程：向心 Catmull-Rom 基础切线 → 尖角夹角衰减 → 模长钳位
+    → 开放曲线首尾改为自然三次样条边界切线（H''(0)=0 / H''(1)=0）。
+    """
+    n = len(nodes)
+    intervals = _centripetal_intervals(nodes, closed)
+    derivs = _catmull_rom_derivatives(nodes, closed, intervals)
+    derivs = _attenuate_sharp_corners(nodes, closed, derivs)
+    derivs = _clamp_tangent_lengths(nodes, closed, intervals, derivs)
+
+    tangents: List[Tuple[Point, Point]] = []
+    if closed:
+        for i in range(n):
+            hi = intervals[i]
+            nxt = (i + 1) % n
+            tangents.append(
+                (
+                    (derivs[i][0] * hi, derivs[i][1] * hi),
+                    (derivs[nxt][0] * hi, derivs[nxt][1] * hi),
+                )
+            )
+        return tangents
+
+    for i in range(n - 1):
+        hi = intervals[i]
+        tangents.append(
+            (
+                (derivs[i][0] * hi, derivs[i][1] * hi),
+                (derivs[i + 1][0] * hi, derivs[i + 1][1] * hi),
+            )
+        )
+
+    # 防外鼓修正 3——自然端点边界：首段起点 / 末段终点满足二阶导为 0。
+    # 三次埃尔米特 H''(0)=6Δ-4m_s-2m_e=0 → m_s=(3Δ-m_e)/2；末端对称。
+    def _clamped(vec: Point, limit: float) -> Point:
+        mag = math.hypot(vec[0], vec[1])
+        if mag > limit and mag > _MIN_T:
+            s = limit / mag
+            return (vec[0] * s, vec[1] * s)
+        return vec
+
+    m_s, m_e = tangents[0]
+    delta0 = (nodes[1][0] - nodes[0][0], nodes[1][1] - nodes[0][1])
+    nat_start = (
+        (3.0 * delta0[0] - m_e[0]) / 2.0,
+        (3.0 * delta0[1] - m_e[1]) / 2.0,
+    )
+    limit_start = _OVERSHOOT_TANGENT_CLAMP * _distance(nodes[0], nodes[1])
+    tangents[0] = (_clamped(nat_start, limit_start), m_e)
+
+    m_s, m_e = tangents[-1]
+    delta_n = (nodes[-1][0] - nodes[-2][0], nodes[-1][1] - nodes[-2][1])
+    nat_end = (
+        (3.0 * delta_n[0] - m_s[0]) / 2.0,
+        (3.0 * delta_n[1] - m_s[1]) / 2.0,
+    )
+    limit_end = _OVERSHOOT_TANGENT_CLAMP * _distance(nodes[-2], nodes[-1])
+    tangents[-1] = (m_s, _clamped(nat_end, limit_end))
+
+    return tangents
+
+
+def _hermite_value(
+    p1: Point, p2: Point, m1: Point, m2: Point, t: float
+) -> Point:
+    """三次埃尔米特插值：H(0)=p1，H(1)=p2，H'(0)=m1，H'(1)=m2。"""
+    t2 = t * t
+    t3 = t2 * t
+    h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+    h10 = t3 - 2.0 * t2 + t
+    h01 = -2.0 * t3 + 3.0 * t2
+    h11 = t3 - t2
+    return (
+        h00 * p1[0] + h10 * m1[0] + h01 * p2[0] + h11 * m2[0],
+        h00 * p1[1] + h10 * m1[1] + h01 * p2[1] + h11 * m2[1],
+    )
 
 
 def _point_segment_distance(p: Point, a: Point, b: Point) -> float:
@@ -191,27 +377,30 @@ def _point_segment_distance(p: Point, a: Point, b: Point) -> float:
 
 
 def _span_dense_points(
-    span: Tuple[Point, Point, Point, Point], tolerance: float
+    p1: Point,
+    p2: Point,
+    m_start: Point,
+    m_end: Point,
+    tolerance: float,
 ) -> List[Point]:
-    """对单个 Catmull-Rom 弧段做稠密采样，使采样折线对弧段的偏差可忽略。
+    """对单个三次埃尔米特弧段做稠密采样，使采样折线对弧段的偏差可忽略。
 
-    首尾点严格取弧段两端的原始锚点（q1、q2），消除浮点误差。
+    首尾点严格取弧段两端的原始锚点（p1、p2），消除浮点误差。
     """
-    q0, q1, q2, q3 = span
     eps = tolerance * _ADAPTIVE_DENSE_TOL_RATIO
     count = _ADAPTIVE_DENSE_MIN
     while True:
         pts = [
-            _barry_goldman(q0, q1, q2, q3, j / count)
+            _hermite_value(p1, p2, m_start, m_end, j / count)
             for j in range(count + 1)
         ]
-        pts[0] = q1
-        pts[-1] = q2
+        pts[0] = p1
+        pts[-1] = p2
         worst = 0.0
         for j in range(count):
             a, b = pts[j], pts[j + 1]
             for frac in _ADAPTIVE_CHECK_FRACTIONS:
-                probe = _barry_goldman(q0, q1, q2, q3, (j + frac) / count)
+                probe = _hermite_value(p1, p2, m_start, m_end, (j + frac) / count)
                 d = _point_segment_distance(probe, a, b)
                 if d > worst:
                     worst = d
@@ -253,9 +442,10 @@ def _rdp(points: Sequence[Point], tolerance: float) -> List[Point]:
 def _adaptive_curve_points(
     nodes: List[Point], closed: bool, tolerance: float
 ) -> List[Point]:
-    """向心 Catmull-Rom（插值型样条）+ 分弧段弦高容差自适应重采样。
+    """向心 Catmull-Rom（三次埃尔米特插值型样条）+ 防外鼓切线修正 + 分弧段弦高容差重采样。
 
     - 曲线严格经过全部原始点击节点：所有原始节点原样保留为锚点（坐标不偏移）。
+    - 切线经尖角夹角衰减、模长钳位、自然端点边界修正，消除尖角外鼓。
     - 仅对相邻点击节点之间的每个弧段按最大弦高误差 tolerance 重采样：
       弯道弧段保留密集过渡点，近似直线弧段只留两端锚点（中间不插点）。
     - tolerance 为输出折线相对插值曲线的最大允许弦高误差（地图单位）。
@@ -268,13 +458,19 @@ def _adaptive_curve_points(
         raise ValueError("adaptive tolerance must be > 0")
 
     rdp_tol = tol * _ADAPTIVE_RDP_TOL_FACTOR
+    tangents = _span_hermite_tangents(nodes, closed)
+    n = len(nodes)
+    span_count = n if closed else n - 1
     out: List[Point] = []
-    for idx, span in enumerate(_cr_span_quads(nodes, closed)):
-        dense = _span_dense_points(span, tol)
+    for idx in range(span_count):
+        p1 = nodes[idx]
+        p2 = nodes[(idx + 1) % n]
+        m_start, m_end = tangents[idx]
+        dense = _span_dense_points(p1, p2, m_start, m_end, tol)
         pts = _rdp(dense, rdp_tol)
         # 弧段两端严格还原为原始锚点坐标（不偏移）
-        pts[0] = span[1]
-        pts[-1] = span[2]
+        pts[0] = p1
+        pts[-1] = p2
         if idx == 0:
             out.extend(pts)
         else:
