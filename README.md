@@ -5,3 +5,4 @@
 ## 项目列表
 
 - `ZheJiangTDT/`：浙江天地图 PyQGIS 切片下载插件、设计文档、测试与开发规程。
+- `pyQGIS样条曲线绘制/`：auto_spline 自动样条绘制 PyQGIS 插件、设计文档、测试与开发规程。
