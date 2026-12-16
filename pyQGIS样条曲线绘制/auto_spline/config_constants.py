@@ -14,7 +14,7 @@ MIN_SAMPLE_VALUE = 1.0
 MAX_FIXED_COUNT = 200
 MAX_TOTAL_POINTS = 20000
 
-# 自适应模式（三次均匀 B 样条 + 弦高容差：拐弯处加密圆滑、直线段最少点）
+# 自适应模式（向心 Catmull-Rom 插值型样条 + 分弧段弦高容差重采样：严格过全部点击节点，弯密直疏）
 MODE_ADAPTIVE_LABEL = "自适应（拐弯加密）"
 SAMPLE_VALUE_LABEL = "采样数值"
 ADAPTIVE_TOLERANCE_LABEL = "弦高容差（地图单位）"

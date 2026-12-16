@@ -2,8 +2,9 @@
 """纯 Python 样条算法模块（零 QGIS 依赖）。
 
 - 固定段数 / 固定弧长间距模式：向心 Catmull-Rom 插值（alpha=0.5）。
-- 自适应模式：三次均匀 B 样条（节点作控制点，开放曲线端点夹持、闭合曲线循环），
-  按最大弦高误差 tolerance 自适应离散：曲率大处加密、曲率小处抽稀到最少点。
+- 自适应模式：同一向心 Catmull-Rom 插值型样条（严格经过全部点击节点）；
+  保留全部原始点击节点为锚点，仅对相邻节点间弧段按最大弦高误差 tolerance
+  自适应重采样：弯道加密、近似直线段只留两端锚点。
 
 所有函数只使用 Python 标准库。
 """
@@ -25,7 +26,6 @@ _ADAPTIVE_DENSE_MAX = 1024
 _ADAPTIVE_DENSE_TOL_RATIO = 0.05
 _ADAPTIVE_RDP_TOL_FACTOR = 0.95
 _ADAPTIVE_CHECK_FRACTIONS = (0.25, 0.5, 0.75)
-_DUPLICATE_POINT_EPS = 1e-12
 
 
 def _distance(p: Point, q: Point) -> float:
@@ -148,46 +148,31 @@ def _resample_by_spacing(points: List[Point], spacing: float) -> List[Point]:
 
 
 # ---------------------------------------------------------------------------
-# 自适应模式：三次均匀 B 样条 + 弦高容差离散
+# 自适应模式：向心 Catmull-Rom（插值型，严格过全部点击节点）+ 分弧段弦高容差重采样
 # ---------------------------------------------------------------------------
 
 
-def _bspline_value(
-    q0: Point, q1: Point, q2: Point, q3: Point, t: float
-) -> Point:
-    """三次均匀 B 样条单跨度求值（t ∈ [0, 1]，节点作控制点）。"""
-    t2 = t * t
-    t3 = t2 * t
-    b0 = (1.0 - t) ** 3 / 6.0
-    b1 = (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0
-    b2 = (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0
-    b3 = t3 / 6.0
-    return (
-        b0 * q0[0] + b1 * q1[0] + b2 * q2[0] + b3 * q3[0],
-        b0 * q0[1] + b1 * q1[1] + b2 * q2[1] + b3 * q3[1],
-    )
-
-
-def _bspline_spans(
+def _cr_span_quads(
     nodes: List[Point], closed: bool
 ) -> List[Tuple[Point, Point, Point, Point]]:
-    """返回每个三次均匀 B 样条跨度使用的 4 个控制点。
+    """相邻点击节点之间每个样条弧段的 4 个控制点 (p0, p1, p2, p3)。
 
-    开放曲线：首末控制点各重复两次（端点夹持），曲线从首节点出发、到末节点结束；
-    闭合曲线：控制点首尾环绕（循环索引），首尾闭合。
+    p1、p2 为弧段两端锚点（原始点击节点）；开放曲线首末弧段使用镜像虚拟端点。
+    闭合曲线：控制点首尾环绕（循环索引）。
     """
-    if closed:
-        n = len(nodes)
-        return [
-            (nodes[(i - 1) % n], nodes[i], nodes[(i + 1) % n], nodes[(i + 2) % n])
-            for i in range(n)
-        ]
-    first, last = nodes[0], nodes[-1]
-    ext: List[Point] = [first, first] + list(nodes) + [last, last]
-    return [
-        (ext[i], ext[i + 1], ext[i + 2], ext[i + 3])
-        for i in range(len(ext) - 3)
-    ]
+    ext = _phantom(nodes, closed)
+    n = len(nodes)
+    seg_count = n if closed else n - 1
+    quads: List[Tuple[Point, Point, Point, Point]] = []
+    for i in range(seg_count):
+        if closed:
+            p0 = ext[(i - 1) % n]
+            p1, p2 = ext[i % n], ext[(i + 1) % n]
+            p3 = ext[(i + 2) % n]
+        else:
+            p0, p1, p2, p3 = ext[i], ext[i + 1], ext[i + 2], ext[i + 3]
+        quads.append((p0, p1, p2, p3))
+    return quads
 
 
 def _point_segment_distance(p: Point, a: Point, b: Point) -> float:
@@ -208,20 +193,25 @@ def _point_segment_distance(p: Point, a: Point, b: Point) -> float:
 def _span_dense_points(
     span: Tuple[Point, Point, Point, Point], tolerance: float
 ) -> List[Point]:
-    """对单个 B 样条跨度做稠密采样，使采样折线对曲线的偏差可忽略。"""
+    """对单个 Catmull-Rom 弧段做稠密采样，使采样折线对弧段的偏差可忽略。
+
+    首尾点严格取弧段两端的原始锚点（q1、q2），消除浮点误差。
+    """
     q0, q1, q2, q3 = span
     eps = tolerance * _ADAPTIVE_DENSE_TOL_RATIO
     count = _ADAPTIVE_DENSE_MIN
     while True:
         pts = [
-            _bspline_value(q0, q1, q2, q3, j / count)
+            _barry_goldman(q0, q1, q2, q3, j / count)
             for j in range(count + 1)
         ]
+        pts[0] = q1
+        pts[-1] = q2
         worst = 0.0
         for j in range(count):
             a, b = pts[j], pts[j + 1]
             for frac in _ADAPTIVE_CHECK_FRACTIONS:
-                probe = _bspline_value(q0, q1, q2, q3, (j + frac) / count)
+                probe = _barry_goldman(q0, q1, q2, q3, (j + frac) / count)
                 d = _point_segment_distance(probe, a, b)
                 if d > worst:
                     worst = d
@@ -230,22 +220,6 @@ def _span_dense_points(
         if worst <= eps or count >= _ADAPTIVE_DENSE_MAX:
             return pts
         count *= 2
-
-
-def _bspline_dense_points(
-    nodes: List[Point], closed: bool, tolerance: float
-) -> List[Point]:
-    """整条 B 样条曲线的稠密采样折线（闭合时首尾点严格相等）。"""
-    out: List[Point] = []
-    for idx, span in enumerate(_bspline_spans(nodes, closed)):
-        pts = _span_dense_points(span, tolerance)
-        if idx == 0:
-            out.extend(pts)
-        else:
-            out.extend(pts[1:])
-    if closed and out:
-        out[-1] = out[0]
-    return out
 
 
 def _rdp(points: Sequence[Point], tolerance: float) -> List[Point]:
@@ -276,41 +250,15 @@ def _rdp(points: Sequence[Point], tolerance: float) -> List[Point]:
     return [points[k] for k in range(n) if keep[k]]
 
 
-def _rdp_ring(points: List[Point], tolerance: float) -> List[Point]:
-    """闭合环的 Douglas-Peucker：以距起点最远的点把环分成两段分别抽稀。"""
-    n = len(points)
-    if n < 4:
-        return list(points)
-    start = points[0]
-    far_idx = 1
-    far_dist = -1.0
-    for k in range(1, n - 1):
-        d = _distance(points[k], start)
-        if d > far_dist:
-            far_dist = d
-            far_idx = k
-    if far_dist <= 0.0:
-        return [start]
-    chain1 = _rdp(points[: far_idx + 1], tolerance)
-    chain2 = _rdp(points[far_idx:], tolerance)
-    out = chain1[:-1] + chain2
-    cleaned: List[Point] = [out[0]]
-    for p in out[1:]:
-        if _distance(p, cleaned[-1]) > _DUPLICATE_POINT_EPS:
-            cleaned.append(p)
-    if len(cleaned) > 1 and _distance(cleaned[0], cleaned[-1]) > _DUPLICATE_POINT_EPS:
-        cleaned.append(cleaned[0])
-    else:
-        cleaned[-1] = cleaned[0]
-    return cleaned
-
-
 def _adaptive_curve_points(
     nodes: List[Point], closed: bool, tolerance: float
 ) -> List[Point]:
-    """三次均匀 B 样条 + 弦高容差自适应离散。
+    """向心 Catmull-Rom（插值型样条）+ 分弧段弦高容差自适应重采样。
 
-    tolerance 为输出折线相对 B 样条曲线的最大允许弦高误差（地图单位）。
+    - 曲线严格经过全部原始点击节点：所有原始节点原样保留为锚点（坐标不偏移）。
+    - 仅对相邻点击节点之间的每个弧段按最大弦高误差 tolerance 重采样：
+      弯道弧段保留密集过渡点，近似直线弧段只留两端锚点（中间不插点）。
+    - tolerance 为输出折线相对插值曲线的最大允许弦高误差（地图单位）。
     """
     try:
         tol = float(tolerance)
@@ -319,20 +267,21 @@ def _adaptive_curve_points(
     if not math.isfinite(tol) or tol <= 0.0:
         raise ValueError("adaptive tolerance must be > 0")
 
-    dense = _bspline_dense_points(nodes, closed, tol)
     rdp_tol = tol * _ADAPTIVE_RDP_TOL_FACTOR
-    if closed:
-        return _rdp_ring(dense, rdp_tol)
-
-    out = _rdp(dense, rdp_tol)
-    cleaned: List[Point] = [out[0]]
-    for p in out[1:]:
-        if _distance(p, cleaned[-1]) > _DUPLICATE_POINT_EPS:
-            cleaned.append(p)
-    # 开放曲线端点严格等于首末点击节点（消除浮点误差）
-    cleaned[0] = (float(nodes[0][0]), float(nodes[0][1]))
-    cleaned[-1] = (float(nodes[-1][0]), float(nodes[-1][1]))
-    return cleaned
+    out: List[Point] = []
+    for idx, span in enumerate(_cr_span_quads(nodes, closed)):
+        dense = _span_dense_points(span, tol)
+        pts = _rdp(dense, rdp_tol)
+        # 弧段两端严格还原为原始锚点坐标（不偏移）
+        pts[0] = span[1]
+        pts[-1] = span[2]
+        if idx == 0:
+            out.extend(pts)
+        else:
+            out.extend(pts[1:])
+    if closed and out:
+        out[-1] = out[0]
+    return out
 
 
 def interpolate_nodes(
@@ -345,8 +294,9 @@ def interpolate_nodes(
 
     Args:
         nodes: 输入节点序列，至少 2 点（闭合时至少 3 点）。
-        mode: ``"adaptive"``（三次均匀 B 样条 + 弦高容差自适应离散，value 为
-            最大弦高误差 tolerance，地图单位）；``"fixed_count"``（向心
+        mode: ``"adaptive"``（向心 Catmull-Rom 插值型样条 + 分弧段弦高容差
+            自适应重采样，严格经过全部点击节点，value 为最大弦高误差
+            tolerance，地图单位）；``"fixed_count"``（向心
             Catmull-Rom，value 为每节间段数）；``"fixed_spacing"``（向心
             Catmull-Rom，value 为弧长间距，地图单位）。
         value: 采样参数；必须先由调用方按模式校验范围。

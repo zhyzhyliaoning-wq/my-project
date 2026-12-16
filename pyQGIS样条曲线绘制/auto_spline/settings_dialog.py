@@ -2,7 +2,7 @@
 """auto_spline 设置对话框：采样模式下拉框 + 数值输入，QSettings 持久化。
 
 三种采样模式：
-- 自适应（拐弯加密，默认）：三次均匀 B 样条 + 弦高容差 tolerance；
+- 自适应（拐弯加密，默认）：向心 Catmull-Rom 插值型样条（严格过全部点击节点）+ 分弧段弦高容差 tolerance 自适应重采样；
 - 每节间固定段数：向心 Catmull-Rom；
 - 固定弧长间距（地图单位）：向心 Catmull-Rom。
 """

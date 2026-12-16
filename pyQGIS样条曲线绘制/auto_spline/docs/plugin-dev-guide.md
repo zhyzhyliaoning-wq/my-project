@@ -7,18 +7,18 @@
 - `auto_spline/__init__.py`：仅 `classFactory(iface)`，延迟导入主类，避免加载时副作用。
 - `auto_spline/auto_spline.py`：主类 `AutoSplinePlugin`。只负责 initGui/unload、工具栏 action、持有并调度设置对话框与地图工具、连接/断开信号。不写几何算法、不直接写图层。
 - `auto_spline/config_constants.py`：颜色、线宽、默认采样模式/数值、上限、提示文本等常量。
-- `auto_spline/spline_algorithm.py`：纯 Python 标准库实现。固定段数/固定弧长间距模式用向心 Catmull–Rom 插值；自适应模式（默认）用三次均匀 B 样条 + 弦高容差离散（稠密采样 + Douglas-Peucker 抽稀）。零 QGIS 依赖，便于独立测试。
+- `auto_spline/spline_algorithm.py`：纯 Python 标准库实现。固定段数/固定弧长间距模式用向心 Catmull–Rom 均匀采样；自适应模式（默认）用向心 Catmull–Rom 插值型样条 + 分弧段弦高容差自适应重采样（严格过全部点击节点，稠密采样 + Douglas-Peucker 抽稀）。零 QGIS 依赖，便于独立测试。
 - `auto_spline/geometry_adapter.py`：QGIS 适配层。图层合规校验、点列→`QgsGeometry`、编辑缓冲写入、几何有效性判断。
 - `auto_spline/spline_map_tool.py`：`QgsMapTool` 子类。鼠标/键盘状态机、rubber band 预览、吸附、调用适配层完成写入。
 - `auto_spline/settings_dialog.py`：模态设置对话框，QSettings 持久化采样模式与数值。
 - `auto_spline/simplify_dialog.py`：绘制完成后的模态简化对话框（仅按距离），实时统计顶点数与简化预览，QSettings 记忆上次容差。
 - `test/`：诊断/回归脚本。必须加载部署目录代码。
 
-数据流：画布点击/吸附 → map tool 收集节点 → 纯算法生成采样点列（默认自适应：B 样条平滑 + 弦高容差离散）→ 适配层构建原始几何 → 简化对话框（QgsGeometry.simplify）→ 校验简化结果 → 写入编辑缓冲 → 用户手动保存。
+数据流：画布点击/吸附 → map tool 收集节点 → 纯算法生成采样点列（默认自适应：向心 Catmull–Rom 插值 + 分弧段弦高容差重采样）→ 适配层构建原始几何 → 简化对话框（QgsGeometry.simplify）→ 校验简化结果 → 写入编辑缓冲 → 用户手动保存。
 
 ## 关键决策
 
-- 默认采样模式 `adaptive`：三次均匀 B 样条（节点作控制点，开放曲线首末控制点各重复两次做端点夹持、闭合曲线循环）；按弦高容差 tolerance（默认 0.05 地图单位，设置框「自适应」模式下的数值）自适应离散：稠密采样误差 ≤ tolerance×0.05 + Douglas-Peucker 抽稀容差 tolerance×0.95，保证输出折线对 B 样条曲线的最大弦高误差 ≤ tolerance；曲率大处加密、直线/平缓处最少点；不穿过中间点击节点。
+- 默认采样模式 `adaptive`：向心 Catmull–Rom 插值型样条（centripetal α=0.5，插值型、严格经过全部点击节点，不是 B 样条等逼近型）；所有原始点击节点原样保留为锚点，仅对相邻点击节点之间的每个弧段按弦高容差 tolerance（默认 0.05 地图单位，设置框「自适应」模式下的数值）重采样：弧段稠密采样误差 ≤ tolerance×0.05 + Douglas-Peucker 抽稀容差 tolerance×0.95，保证输出折线对该弧段插值曲线的最大弦高误差 ≤ tolerance；弯道弧段加密、近似直线弧段只留两端锚点（共线节点仅保留点击节点本身）。
 - 旧模式保留：`fixed_count`（每节间段数，默认 10）、`fixed_spacing`（弧长间距，默认 10 地图单位），均为向心 Catmull–Rom（α=0.5），严格过节点。
 - QSettings 键升级为 `auto_spline/sample_mode_v2` / `auto_spline/sample_value_v2`：旧键存的 fixed_count 会覆盖新默认模式，换键保证升级后默认进入自适应模式。
 - 仅投影坐标。
@@ -61,3 +61,4 @@ bash deploy.sh
 - 2026-12-11 修复：工具关闭后再次启用草图不显示。根因是 `deactivate()` 调用 `scene().removeItem(rubber_band)` 后，rubber band 的 `scene()` 变为 None，再次 `addPoint()` 不会挂回 scene；同时 `_previous_tool` 在第二次激活时被自己的工具覆盖导致恢复失效。改为 deactivate 只 reset+hide（不 removeItem），并保护 `_previous_tool` 不被自身工具覆盖。新增 test_reactivation.py（11 项），全套 71/71 通过。
 - 2026-12-14：新增绘制完成后的简化对话框。仅「按距离简化」（QgsGeometry.simplify / Douglas-Peucker），对话框中文化，实时显示顶点统计并在画布叠加绿色简化预览；确定写入简化几何并记忆容差，取消保留节点不写入，容差 0 原样写入，无效简化结果拒绝写入。新增 test_simplify_dialog.py 与 test_simplify_flow.py。
 - 2026-12-16：新增第三种采样模式「自适应（拐弯加密）」并设为默认。三次均匀 B 样条（节点作控制点，开放曲线端点夹持、闭合曲线循环）+ 弦高容差 tolerance 自适应离散（稠密采样 ≤ tolerance×0.05，Douglas-Peucker 抽稀容差 tolerance×0.95）：拐弯处加密圆滑、直线段最少点；曲线不穿过中间点击节点。设置框新增该模式与「弦高容差（地图单位）」数值（默认 0.05，范围 0.0001–10000）；QSettings 键改为 v2，升级后默认进入自适应模式。旧两模式与完成后简化对话框保持不变。新增 test_adaptive_sampling.py 与 test_adaptive_settings.py。
+- 2026-12-16 修订（v1.3）：按用户要求改回**插值型样条**：自适应模式不再用 B 样条逼近，改为向心 Catmull–Rom（α=0.5）严格经过全部点击节点；所有原始点击节点保留为锚点，仅对相邻节点之间的弧段做弦高容差（tolerance）自适应重采样（弧段内稠密采样 ≤ tol×0.05 + Douglas-Peucker 抽稀 tol×0.95）；弯道弧段加密、近似直线弧段只留两端锚点。删除 B 样条相关函数（_bspline_value/_bspline_spans/_rdp_ring）；test_adaptive_sampling.py 改写为插值型断言（严格过点、锚点全保留、分弧段误差 ≤ tolerance）。
