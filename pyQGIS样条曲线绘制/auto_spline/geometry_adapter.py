@@ -143,10 +143,38 @@ def is_valid_for_write(geom: Optional[QgsGeometry], is_polygon: bool) -> bool:
         return False
 
 
-def write_feature(layer: QgsVectorLayer, geom: QgsGeometry) -> Optional[QgsFeature]:
+_PK_FIELD_NAMES = ("fid", "id", "ogc_fid", "objectid", "object_id", "pk")
+
+
+def _apply_attributes(layer: QgsVectorLayer, feature: QgsFeature, attributes) -> None:
+    """把子类属性覆盖到要素上；忽略主键字段与图层中不存在的字段。"""
+    if not attributes:
+        return
+    fields = layer.fields()
+    lower_map = {}
+    for idx in range(fields.count()):
+        lower_map.setdefault(fields.at(idx).name().lower(), idx)
+    for name, value in attributes.items():
+        if not name or value is None:
+            continue
+        text = str(name)
+        if text.lower() in _PK_FIELD_NAMES:
+            continue
+        idx = fields.indexOf(text)
+        if idx < 0:
+            idx = lower_map.get(text.lower(), -1)
+        if idx < 0:
+            continue
+        feature.setAttribute(idx, value)
+
+
+def write_feature(
+    layer: QgsVectorLayer, geom: QgsGeometry, attributes=None
+) -> Optional[QgsFeature]:
     """在编辑缓冲中写入一个要素；失败时销毁编辑命令并返回 None。
 
-    调用方必须先确保图层处于编辑模式且几何有效。
+    ``attributes`` 为可选的 ``{字段名: 值}`` 覆盖映射（用于绘制子类时自动填充属性）；
+    未提供时沿用 provider 默认值。调用方必须先确保图层处于编辑模式且几何有效。
     """
     if layer is None or geom is None or not layer.isEditable():
         return None
@@ -154,13 +182,14 @@ def write_feature(layer: QgsVectorLayer, geom: QgsGeometry) -> Optional[QgsFeatu
     feature = QgsFeature(layer.fields())
     for idx in range(layer.fields().count()):
         field = layer.fields().at(idx)
-        if field.name().lower() in ("fid", "id", "ogc_fid", "objectid", "object_id", "pk"):
+        if field.name().lower() in _PK_FIELD_NAMES:
             continue
         default = provider.defaultValue(idx)
         if default is not None and default.isValid():
             feature.setAttribute(idx, default.value())
         else:
             feature.setAttribute(idx, QVariant())
+    _apply_attributes(layer, feature, attributes)
     feature.setGeometry(geom)
 
     layer.beginEditCommand(C.PLUGIN_TITLE + "：写入样条要素")

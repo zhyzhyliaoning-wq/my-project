@@ -8,6 +8,7 @@ from qgis.core import QgsWkbTypes
 
 from . import config_constants as C
 from . import geometry_adapter
+from . import subtype_resolver
 from .settings_dialog import SettingsDialog
 from .spline_map_tool import SplineMapTool
 
@@ -111,6 +112,7 @@ class AutoSplinePlugin:
                 self._action.setChecked(False)
                 return
             is_polygon = layer.geometryType() == QgsWkbTypes.PolygonGeometry
+            subtype = subtype_resolver.resolve_selected_subtype(self.iface, layer)
             # 只记录第一次激活前的工具；重复激活时不能被自己的工具覆盖，
             # 否则"恢复上一工具"会变成恢复自己（no-op）。
             current = self.canvas.mapTool()
@@ -120,6 +122,13 @@ class AutoSplinePlugin:
             if self._tool is None:
                 self._tool = SplineMapTool(self.canvas, self.iface)
             self._tool.set_is_polygon(is_polygon)
+            self._tool.set_subtype(subtype)
+            if subtype is not None:
+                attrs = subtype.get("attributes") or {}
+                if attrs:
+                    self._info_subtype(subtype)
+                else:
+                    self._warn(C.MSG_SUBTYPE_UNRESOLVED)
             self._active_tool_key = "draw"
             self.canvas.setMapTool(self._tool)
         else:
@@ -156,6 +165,27 @@ class AutoSplinePlugin:
             if self._previous_tool is not None and self.canvas.mapTool() == self._tool:
                 self.canvas.setMapTool(self._previous_tool)
         except (TypeError, RuntimeError):
+            pass
+
+    def _info_subtype(self, subtype):
+        """在消息栏提示当前绘制的子类及自动填充的属性。"""
+        label = subtype.get("label") or C.MSG_SUBTYPE_NO_LABEL
+        attrs = subtype.get("attributes") or {}
+        pairs = "，".join("%s=%s" % (k, v) for k, v in attrs.items())
+        message = C.MSG_SUBTYPE_INFO_FORMAT % (label, pairs)
+        try:
+            from qgis.core import Qgis
+            level = Qgis.Info
+        except Exception:
+            level = 0
+        try:
+            self.iface.messageBar().pushMessage(C.PLUGIN_TITLE, message, level, 5)
+        except Exception:
+            pass
+        try:
+            from qgis.core import QgsMessageLog
+            QgsMessageLog.logMessage(message, C.PLUGIN_NAME)
+        except Exception:
             pass
 
     def _warn(self, message):

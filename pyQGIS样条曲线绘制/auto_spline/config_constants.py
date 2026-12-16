@@ -70,3 +70,8 @@ MSG_WRITE_FAILED = "写入要素失败，已撤销本次操作。"
 MSG_SIMPLIFY_EMPTY = "简化后没有足够的顶点，请减小容差。"
 MSG_SIMPLIFY_INVALID = "简化后几何无效（可能自相交或退化），请减小容差。"
 MSG_SIMPLIFY_POINT_LIMIT = "简化后点数仍超过上限（%d），请增大容差或减少节点；未写入要素。" % MAX_TOTAL_POINTS
+
+# 子类（分类/规则图例项）绘制
+MSG_SUBTYPE_INFO_FORMAT = "当前绘制子类：%s（%s）"
+MSG_SUBTYPE_UNRESOLVED = "所选子类未能解析出可填充的属性，将按图层默认值绘制。"
+MSG_SUBTYPE_NO_LABEL = "（无标签）"

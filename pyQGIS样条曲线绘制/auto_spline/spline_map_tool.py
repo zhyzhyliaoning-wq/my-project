@@ -57,6 +57,7 @@ class SplineMapTool(QgsMapTool):
         self._simplify_band.setZValue(C.PREVIEW_Z_VALUE + 2)
         self._pending_preview = False
         self._dialog_open = False
+        self._subtype = None
 
     # ------------------------------------------------------------------
     # 状态管理
@@ -97,6 +98,10 @@ class SplineMapTool(QgsMapTool):
     def set_is_polygon(self, is_polygon: bool):
         self._is_polygon = bool(is_polygon)
         self._clear_preview()
+
+    def set_subtype(self, subtype):
+        """注入当前选中的子类信息（dict 或 None）；None 表示按默认值写入。"""
+        self._subtype = subtype if isinstance(subtype, dict) else None
 
     def refresh(self):
         """设置变更后重绘预览。"""
@@ -236,7 +241,10 @@ class SplineMapTool(QgsMapTool):
             self._warn(C.MSG_SIMPLIFY_POINT_LIMIT)
             self._update_preview()
             return
-        feature = geometry_adapter.write_feature(layer, simplified)
+        attributes = None
+        if self._subtype:
+            attributes = self._subtype.get("attributes") or None
+        feature = geometry_adapter.write_feature(layer, simplified, attributes)
         if feature is None:
             self._warn(C.MSG_WRITE_FAILED)
             self._update_preview()
@@ -303,6 +311,7 @@ class SplineMapTool(QgsMapTool):
         # 只清空/隐藏，不从 scene 移除：rubber band 一旦被 scene.removeItem()，
         # 再次 addPoint() 不会重新挂回 scene，导致第二次激活时草图不可见。
         self._reset_state()
+        self._subtype = None
         self._rubber_band.hide()
         self._node_band.hide()
         self._simplify_band.hide()
