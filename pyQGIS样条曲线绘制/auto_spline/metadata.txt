@@ -1,13 +1,13 @@
 [general]
 name=自动样条绘制
 qgisMinimumVersion=3.40
-description=点击节点自动生成 Catmull-Rom 样条曲线的矢量绘制工具
-version=202612141700
+description=点击节点自动生成圆滑样条曲线的矢量绘制工具（自适应 B 样条，拐弯加密）
+version=202612161200
 author=Claude
 email=admin@example.com
-about=自动样条绘制工具。用户在画布上点击节点，插件使用向心 Catmull-Rom 算法自动生成样条曲线并写入线或面图层。无需手动调整弧度。
+about=自动样条绘制工具。用户在画布上点击节点，插件自动生成样条曲线并写入线或面图层。默认自适应模式：三次均匀 B 样条平滑 + 弦高容差离散，拐弯处加密圆滑、直线段最少点；也支持向心 Catmull-Rom 固定段数 / 固定弧长间距模式。
 category=Vector
 icon=icon.png
 experimental=False
 deprecated=False
-tags=python,qgis,spline,digitize,catmull-rom
+tags=python,qgis,spline,digitize,catmull-rom,b-spline

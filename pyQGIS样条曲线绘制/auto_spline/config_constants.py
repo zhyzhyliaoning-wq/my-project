@@ -7,11 +7,22 @@ PLUGIN_TITLE = "自动样条绘制"
 # 采样模式
 MODE_FIXED_COUNT = "fixed_count"
 MODE_FIXED_SPACING = "fixed_spacing"
-DEFAULT_MODE = MODE_FIXED_COUNT
+MODE_ADAPTIVE = "adaptive"
+DEFAULT_MODE = MODE_ADAPTIVE
 DEFAULT_SAMPLE_VALUE = 10.0
 MIN_SAMPLE_VALUE = 1.0
 MAX_FIXED_COUNT = 200
 MAX_TOTAL_POINTS = 20000
+
+# 自适应模式（三次均匀 B 样条 + 弦高容差：拐弯处加密圆滑、直线段最少点）
+MODE_ADAPTIVE_LABEL = "自适应（拐弯加密）"
+SAMPLE_VALUE_LABEL = "采样数值"
+ADAPTIVE_TOLERANCE_LABEL = "弦高容差（地图单位）"
+DEFAULT_ADAPTIVE_TOLERANCE = 0.05
+MIN_ADAPTIVE_TOLERANCE = 0.0001
+MAX_ADAPTIVE_TOLERANCE = 10000.0
+ADAPTIVE_TOLERANCE_DECIMALS = 4
+ADAPTIVE_TOLERANCE_STEP = 0.01
 
 # 预览样式
 PREVIEW_COLOR = (255, 0, 0, 100)
@@ -39,9 +50,10 @@ SIMPLIFY_METHOD_LABEL = "按距离简化"
 SIMPLIFY_UNIT_LABEL = "图层单位"
 SIMPLIFY_STATS_FORMAT = "1 个要素：%d → %d 个顶点（%d%%）"
 
-# QSettings 键
-SETTINGS_MODE = "auto_spline/sample_mode"
-SETTINGS_VALUE = "auto_spline/sample_value"
+# QSettings 键（v2：旧键 auto_spline/sample_mode|sample_value 保存的 fixed_count
+# 会覆盖新默认模式，故换新键，升级后默认进入自适应模式）
+SETTINGS_MODE = "auto_spline/sample_mode_v2"
+SETTINGS_VALUE = "auto_spline/sample_value_v2"
 SETTINGS_SIMPLIFY_TOLERANCE = "auto_spline/simplify_tolerance"
 
 # 消息文本
