@@ -1,0 +1,13 @@
+[general]
+name=E00 转 SHP
+qgisMinimumVersion=3.40
+description=将 ArcInfo E00 交换文件（未压缩 coverage）批量转换为 Shapefile
+version=202612301300
+author=sk
+email=songke@aircas.ac.cn
+about=基于 QGIS 自带 GDAL AVCE00 只读驱动。支持多文件批量、图层勾选、输出 <e00基名>_<图层名>.shp、UTF-8 .cpg、CRS 来自 E00 的 PRJ 段。不支持压缩 E00（EXP  1）与 CL7 等非 coverage 的 E00。
+category=Vector
+icon=icon.png
+experimental=False
+deprecated=False
+tags=e00,shp,shapefile,conversion,arcinfo
